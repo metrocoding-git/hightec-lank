@@ -311,7 +311,7 @@ class NvqPracticalCompletionReportController extends Controller
             ->groupBy('student_id', 'course_id', 'subject_id')
             ->select(
                 'student_id', 'course_id', 'subject_id',
-                DB::raw('SUM(FLOOR(MOD(TIME_TO_SEC(TIME(time_out)) - TIME_TO_SEC(TIME(time_in)) + 86400, 86400) / 60)) as mins')
+                DB::raw('SUM(FLOOR(MOD(TIME_TO_SEC(TIME(' . \App\Models\SubjectAttendanceSession::countedTimeOutSql() . ')) - TIME_TO_SEC(TIME(time_in)) + 86400, 86400) / 60)) as mins') // AUTO OUT counted to last real scan
             )
             ->get()
             ->keyBy(fn($m) => $m->student_id . '|' . $m->course_id . '|' . $m->subject_id);

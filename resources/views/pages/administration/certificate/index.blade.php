@@ -1017,6 +1017,48 @@
                 });
             }
 
+            // "mulu process ekama eka parak godak select karala karanna puluwan
+            // wenna one" — many certificates are sent to the server in
+            // batches (each batch renders its PDFs), so one request never
+            // runs long enough to time out, and the button shows progress.
+            // Results of all batches are added up.
+            var BULK_BATCH_SIZE = 10;
+
+            function runInBatches(ids, sendBatch, $btn, busyText) {
+                var batches = [];
+                for (var i = 0; i < ids.length; i += BULK_BATCH_SIZE) {
+                    batches.push(ids.slice(i, i + BULK_BATCH_SIZE));
+                }
+                var total = { done: [], skipped: [] };
+                var finished = 0;
+
+                return batches.reduce(function(chain, batch) {
+                    return chain.then(function() {
+                        $btn.text(busyText + ' ' + Math.min(finished + batch.length, ids.length) + ' / ' + ids.length + '…');
+                        return sendBatch(batch).then(function(data) {
+                            total.done = total.done.concat(data.created || data.signed || data.approved || []);
+                            total.skipped = total.skipped.concat(data.skipped || []);
+                            finished += batch.length;
+                        });
+                    });
+                }, Promise.resolve()).then(function() {
+                    return total;
+                }).catch(function(err) {
+                    // Batches already done stay done — say how far it got.
+                    if (total.done.length) {
+                        err.message = total.done.length + ' certificate(s) were already done before this error. ' + err.message;
+                    }
+                    throw err;
+                });
+            }
+
+            function skippedText(skipped) {
+                if (!skipped.length) return '';
+                return ' ' + skipped.length + ' skipped:\n' + skipped.map(function(s) {
+                    return '- ' + s.reason;
+                }).join('\n');
+            }
+
             // ---------------- Generate ----------------
             var pendingGenerateIds = [];
 
@@ -1069,28 +1111,24 @@
                 $btn.prop('disabled', true).text('Generating…');
                 $('#cert-generate-error').hide().text('');
 
-                apiCall(window.__ROUTES__.certificateGenerate, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify({
-                        student_assessment_ids: pendingGenerateIds,
-                        issue_date: issueDate,
-                        course_end_date: courseEndDate,
-                    }),
-                }).then(function(data) {
+                runInBatches(pendingGenerateIds, function(batch) {
+                    return apiCall(window.__ROUTES__.certificateGenerate, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify({
+                            student_assessment_ids: batch,
+                            issue_date: issueDate,
+                            course_end_date: courseEndDate,
+                        }),
+                    });
+                }, $btn, 'Generating').then(function(total) {
                     $('#certGenerateModal').modal('hide');
-                    var msg = data.created.length + ' certificate(s) generated.';
-                    if (data.skipped.length) {
-                        msg += ' ' + data.skipped.length + ' skipped:\n' + data.skipped.map(function(s) {
-                            return '- ' + s.reason;
-                        }).join('\n');
-                    }
-                    alert(msg);
+                    alert(total.done.length + ' certificate(s) generated.' + skippedText(total.skipped));
                     window.location.reload();
                 }).catch(function(err) {
-                    $('#cert-generate-error').text(err.message).show();
+                    $('#cert-generate-error').css('white-space', 'pre-line').text(err.message).show();
                 }).finally(function() {
                     $btn.prop('disabled', false).text('Generate');
                 });
@@ -1199,26 +1237,26 @@
                 $btn.prop('disabled', true).text('Signing…');
                 $('#cert-sign-conductor-error').hide().text('');
 
-                var formData = new FormData();
-                pendingConductorIds.forEach(function(id) {
-                    formData.append('certificate_ids[]', id);
-                });
-                if (sig.type === 'file') {
-                    formData.append('conductor_signature_file', sig.value);
-                } else {
-                    formData.append('conductor_signature_data', sig.value);
-                }
-
-                apiCall(window.__ROUTES__.certificateSignConductor, {
-                    method: 'POST',
-                    body: formData
-                }).then(function(data) {
+                runInBatches(pendingConductorIds, function(batch) {
+                    var formData = new FormData();
+                    batch.forEach(function(id) {
+                        formData.append('certificate_ids[]', id);
+                    });
+                    if (sig.type === 'file') {
+                        formData.append('conductor_signature_file', sig.value);
+                    } else {
+                        formData.append('conductor_signature_data', sig.value);
+                    }
+                    return apiCall(window.__ROUTES__.certificateSignConductor, {
+                        method: 'POST',
+                        body: formData
+                    });
+                }, $btn, 'Signing').then(function(data) {
                     $('#certSignConductorModal').modal('hide');
-                    alert(data.signed.length + ' certificate(s) signed as Director Training.' +
-                        (data.skipped.length ? ' ' + data.skipped.length + ' skipped.' : ''));
+                    alert(data.done.length + ' certificate(s) signed as Director Training.' + skippedText(data.skipped));
                     window.location.reload();
                 }).catch(function(err) {
-                    $('#cert-sign-conductor-error').text(err.message).show();
+                    $('#cert-sign-conductor-error').css('white-space', 'pre-line').text(err.message).show();
                 }).finally(function() {
                     $btn.prop('disabled', false).text('Sign as Director Training');
                 });
@@ -1267,26 +1305,26 @@
                 $btn.prop('disabled', true).text('Signing…');
                 $('#cert-sign-owner-error').hide().text('');
 
-                var formData = new FormData();
-                pendingOwnerIds.forEach(function(id) {
-                    formData.append('certificate_ids[]', id);
-                });
-                if (sig.type === 'file') {
-                    formData.append('owner_signature_file', sig.value);
-                } else {
-                    formData.append('owner_signature_data', sig.value);
-                }
-
-                apiCall(window.__ROUTES__.certificateSignOwner, {
-                    method: 'POST',
-                    body: formData
-                }).then(function(data) {
+                runInBatches(pendingOwnerIds, function(batch) {
+                    var formData = new FormData();
+                    batch.forEach(function(id) {
+                        formData.append('certificate_ids[]', id);
+                    });
+                    if (sig.type === 'file') {
+                        formData.append('owner_signature_file', sig.value);
+                    } else {
+                        formData.append('owner_signature_data', sig.value);
+                    }
+                    return apiCall(window.__ROUTES__.certificateSignOwner, {
+                        method: 'POST',
+                        body: formData
+                    });
+                }, $btn, 'Signing').then(function(data) {
                     $('#certSignOwnerModal').modal('hide');
-                    alert(data.approved.length + ' certificate(s) approved.' +
-                        (data.skipped.length ? ' ' + data.skipped.length + ' skipped.' : ''));
+                    alert(data.done.length + ' certificate(s) approved.' + skippedText(data.skipped));
                     window.location.reload();
                 }).catch(function(err) {
-                    $('#cert-sign-owner-error').text(err.message).show();
+                    $('#cert-sign-owner-error').css('white-space', 'pre-line').text(err.message).show();
                 }).finally(function() {
                     $btn.prop('disabled', false).text('Sign as Managing Director & Approve');
                 });

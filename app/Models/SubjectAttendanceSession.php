@@ -156,6 +156,80 @@ class SubjectAttendanceSession extends Model
         return optional($this->markedOutBy)->name ?? '';
     }
 
+    /**
+     * The time-out used when COUNTING time (practice time, theory time,
+     * observation minutes, subject completion, reports).
+     *
+     * A scanned time-out is used as it is. An AUTO OUT (written by the
+     * system as 11:59 PM — the out scan was missed) only counts up to the
+     * student's last real scan that day (any in-scan, or a scanned out),
+     * never past the written time and never before its own time-in. So a
+     * forgotten out scan doesn't add hours of time nobody did, and an evening
+     * session isn't cut to 0 either.
+     */
+    public function getCountedTimeOutAttribute(): ?Carbon
+    {
+        if (!$this->time_out) {
+            return null;
+        }
+
+        if (!$this->is_auto_out || !$this->time_in) {
+            return $this->time_out;
+        }
+
+        $lastReal = static::lastRealScanAt((int) $this->student_id, $this->attendance_date);
+        $end = $lastReal && $lastReal->lt($this->time_out) ? $lastReal : $this->time_out;
+
+        return $end->lt($this->time_in) ? $this->time_in->copy() : $end->copy();
+    }
+
+    /** @var array<string, ?Carbon> per-request cache for lastRealScanAt() */
+    protected static array $lastRealScanCache = [];
+
+    /**
+     * Latest real scan of the student on that date: the latest time-in of any
+     * session, or time-out of any session that was NOT closed automatically.
+     */
+    public static function lastRealScanAt(int $studentId, $date): ?Carbon
+    {
+        $day = $date instanceof \DateTimeInterface ? $date->format('Y-m-d') : substr((string) $date, 0, 10);
+        $key = $studentId . '|' . $day;
+
+        if (!array_key_exists($key, static::$lastRealScanCache)) {
+            $marker = '%' . \App\Http\Controllers\ScanAttendanceController::AUTO_OUT_NOTE . '%';
+
+            $row = static::query()
+                ->where('student_id', $studentId)
+                ->whereDate('attendance_date', $day)
+                ->selectRaw(
+                    'MAX(time_in) AS last_in, MAX(CASE WHEN marked_out_by IS NULL AND note LIKE ? THEN NULL ELSE time_out END) AS last_out',
+                    [$marker]
+                )
+                ->first();
+
+            $times = array_filter([$row->last_in ?? null, $row->last_out ?? null]);
+            // Illuminate's Carbon — the same class the date casts return.
+            static::$lastRealScanCache[$key] = $times ? \Illuminate\Support\Carbon::parse(max($times)) : null;
+        }
+
+        return static::$lastRealScanCache[$key];
+    }
+
+    /**
+     * SQL version of counted_time_out for queries that add up minutes in
+     * the database. $t = the alias of subject_attendance_sessions in the query.
+     */
+    public static function countedTimeOutSql(string $t = 'subject_attendance_sessions'): string
+    {
+        $marker = str_replace("'", "''", \App\Http\Controllers\ScanAttendanceController::AUTO_OUT_NOTE);
+        $isAuto = "({$t}.marked_out_by IS NULL AND {$t}.note LIKE '%{$marker}%')";
+        $lastReal = "GREATEST("
+            . "COALESCE((SELECT MAX(o.time_in) FROM subject_attendance_sessions o WHERE o.student_id = {$t}.student_id AND o.attendance_date = {$t}.attendance_date), {$t}.time_in), "
+            . "COALESCE((SELECT MAX(o2.time_out) FROM subject_attendance_sessions o2 WHERE o2.student_id = {$t}.student_id AND o2.attendance_date = {$t}.attendance_date AND NOT (o2.marked_out_by IS NULL AND o2.note LIKE '%{$marker}%')), {$t}.time_in))";
+
+        return "(CASE WHEN {$t}.time_out IS NOT NULL AND {$isAuto} THEN GREATEST({$t}.time_in, LEAST({$t}.time_out, {$lastReal})) ELSE {$t}.time_out END)";
+    }
+
     /** Duration in minutes, null while still open (no time_out yet). */
     public function getDurationMinutesAttribute(): ?int
     {
@@ -163,7 +237,7 @@ class SubjectAttendanceSession extends Model
             return null;
         }
 
-        return Carbon::parse($this->time_in)->diffInMinutes(Carbon::parse($this->time_out));
+        return Carbon::parse($this->time_in)->diffInMinutes(Carbon::parse($this->counted_time_out));
     }
 
     /** Human readable "Hh Mm" duration string. */

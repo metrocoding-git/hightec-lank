@@ -7,6 +7,35 @@
     {{-- Styled inline (not via @push('css')) — this layout doesn't appear to
          output @stack('css') anywhere, so pushed styles were being silently
          dropped. A <style>
+        /* Practical subject picker — practice time done / still needed */
+        .subj-progress {
+            display: inline-block;
+            margin-left: 6px;
+            padding: 2px 8px;
+            border-radius: 10px;
+            font-size: 11.5px;
+            font-weight: 600;
+            line-height: 1.4;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .subj-progress-done {
+            background: #1e9e5a;
+            color: #fff;
+        }
+
+        .subj-progress-left {
+            background: #fff4e0;
+            color: #8a4b00;
+            border: 1px solid #f3c98a;
+        }
+
+        .subj-progress-none {
+            background: #eef0f6;
+            color: #4a5068;
+        }
+
         /* Today's Scans — Theory / Practical subjects done/total. The theme
            makes .badge text white, so badge-light showed an empty white box;
            these set both colours explicitly. */
@@ -685,7 +714,7 @@
                             <h3>Today's Scans</h3>
                             {{-- Proof the automatic Daily Attendance time-out is running --}}
                             <small class="text-muted d-block">
-                                Auto time-out runs every night at 12:00 midnight: any course, theory or practical attendance from that day still missing an out is set to 6:30 PM and marked AUTO OUT.
+                                Auto time-out runs every night at 12:00 midnight: any course, theory or practical attendance from that day still missing an out is set to 11:59 PM and marked AUTO OUT (time is counted only up to the student's last real scan that day).
                                 @if (!empty($lastAutoOut))
                                     Last run: {{ $lastAutoOut['at'] }} — closed {{ $lastAutoOut['closed'] }}.
                                 @endif
@@ -1103,15 +1132,23 @@
                         stateCls = ' subject-open';
                         badgeHtml =
                             ` <span class="badge badge-info repeat-badge" title="Started, not yet closed — picking this will CLOSE it, not start a new one">In Progress</span>`;
-                    } else if (doneToday > 0) {
-                        stateCls = ' subject-already-done';
-                        badgeHtml =
-                            ` <span class="badge badge-warning repeat-badge" title="Already marked ${doneToday} time(s) today for this course">Done ${doneToday}x today</span>`;
                     }
-                    if (doneBefore > 0) {
-                        stateCls += ' subject-done-before';
+
+                    // Practice time instead of "Before Nx": completed, or how
+                    // much time is still needed (done / required).
+                    const p = s.progress;
+                    if (p) {
+                        if (p.completed) {
+                            stateCls += ' subject-already-done';
+                            badgeHtml +=
+                                ` <span class="subj-progress subj-progress-done" title="Practice time done ${p.done} of ${p.required}">Completed (${p.done} / ${p.required})</span>`;
+                        } else {
+                            badgeHtml +=
+                                ` <span class="subj-progress subj-progress-left" title="Practice time done ${p.done} of ${p.required}">${p.remaining} more needed (done ${p.done} / ${p.required})</span>`;
+                        }
+                    } else if (doneBefore + doneToday > 0) {
                         badgeHtml +=
-                            ` <span class="badge badge-secondary repeat-badge" title="Marked ${doneBefore} time(s) on earlier day(s) for this course">Before ${doneBefore}x</span>`;
+                            ` <span class="subj-progress subj-progress-none" title="No practical time is set for this subject">No time set</span>`;
                     }
 
                     html += `<div class="form-check ${i === 0 ? 'row-checked' : ''}${stateCls}">
