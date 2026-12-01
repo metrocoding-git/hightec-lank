@@ -183,10 +183,28 @@ class StudentPracticalCardController extends Controller
             $courseQuery->where('course_id', (int) $filterCourseId);
         }
 
+        // "bulk attendance card eke theory / practical count e adala intake
+        // eke start or complete ekata hariyata adalama ganna" — pick the
+        // enrolment exactly like the single Attendance Card does
+        // (buildCardData): per course the active row wins (start/complete,
+        // then pending, returned last; newest within the same status), and
+        // the student's latest course is shown. Previously the newest row
+        // was taken even when it was a returned/pending enrolment, so the
+        // counts came from the wrong intake.
+        $statusRank = ['start' => 0, 'complete' => 0, 'pending' => 1, 'return' => 2];
+
         $relevantCourseByStudent = $courseQuery
-            ->get(['id', 'student_id', 'course_id', 'intake_id'])
+            ->get(['id', 'student_id', 'course_id', 'intake_id', 'status'])
             ->groupBy('student_id')
-            ->map(fn($rows) => $rows->unique('course_id')->last());
+            ->map(function ($rows) use ($statusRank) {
+                return $rows->groupBy('course_id')
+                    ->map(fn($courseRows) => $courseRows->sortBy([
+                        fn($a, $b) => ($statusRank[$a->status] ?? 3) <=> ($statusRank[$b->status] ?? 3),
+                        fn($a, $b) => $b->id <=> $a->id,
+                    ])->first())
+                    ->sortBy('id')
+                    ->last();
+            });
 
         $studentCourseIds = $relevantCourseByStudent->pluck('id')->filter()->values();
 
@@ -511,10 +529,10 @@ class StudentPracticalCardController extends Controller
 
         $courseAttendance = $this->applyNetDurationToCourseAttendance(
             $courseAttendance,
-            $beforeChecking['minutesByDate'],
-            $afterChecking['minutesByDate'],
-            $theory['minutesByDate'],
-            $practical['minutesByDate']
+            $beforeChecking['intervalsByDate'],
+            $afterChecking['intervalsByDate'],
+            $theory['intervalsByDate'],
+            $practical['intervalsByDate']
         );
 
         $doingTotalDemoMinutes = $courseAttendance['total_minutes'];
@@ -576,7 +594,7 @@ class StudentPracticalCardController extends Controller
         ];
 
         if ($subjects->isEmpty()) {
-            return array_merge(['rows' => [], 'totalActualMinutes' => 0, 'minutesByDate' => []], $totals);
+            return array_merge(['rows' => [], 'totalActualMinutes' => 0, 'minutesByDate' => [], 'intervalsByDate' => []], $totals);
         }
 
         $sessions = SubjectAttendanceSession::with([
@@ -605,7 +623,8 @@ class StudentPracticalCardController extends Controller
             // subject — this per-subject list is untouched by the dedup
             // below.
             $instances = $subjectSessions->map(function ($s) use (&$subjectActualMinutes) {
-                $minutes = $this->sessionDurationMinutes($s->time_in, $s->time_out);
+                // AUTO OUT rows count only up to the last real scan that day.
+                $minutes = $this->sessionDurationMinutes($s->time_in, $s->counted_time_out);
                 $subjectActualMinutes += $minutes;
 
                 return [
@@ -636,33 +655,30 @@ class StudentPracticalCardController extends Controller
             ];
         }
 
-        // Update 3 fix — the course-wide "Total Completed ... Time" (and
-        // the per-date minutesByDate used later to net Course Attendance)
-        // is now computed from a DEDUPED session list, not by summing every
-        // subject's sessions independently. If two subjects were both
-        // marked present for the exact same attendance_date + time_in +
-        // time_out, that slot now counts ONCE toward the total instead of
-        // once per subject, per your request. Each subject's own row above
-        // is unaffected — every mark still shows under its own subject;
-        // only this course-wide total is deduped.
-        $dedupedSessions = $sessions->unique(function ($s) {
-            return $s->attendance_date->format('Y-m-d') . '|'
-                . optional($s->time_in)->format('H:i:s') . '|'
-                . optional($s->time_out)->format('H:i:s');
-        });
+        // Course-wide "Total Completed ... Time" and the per-date minutes
+        // used to net Course Attendance: overlapping time is counted ONCE
+        // (time ranges are merged per date). Before, only sessions with the
+        // exact same in/out second were merged, so e.g. stu-40428's nine
+        // theory subjects marked 08:09:30 and 08:09:31 – 05:45 PM counted
+        // 09:35 twice (19:10). Each subject's own row above still lists
+        // every mark with its own duration.
+        $intervalsByDate = [];
+        foreach ($sessions as $s) {
+            if ($iv = $this->sessionInterval($s)) {
+                $intervalsByDate[$s->attendance_date->format('Y-m-d')][] = $iv;
+            }
+        }
 
         $totalActualMinutes = 0;
         $minutesByDate = [];
 
-        foreach ($dedupedSessions as $s) {
-            $minutes = $this->sessionDurationMinutes($s->time_in, $s->time_out);
-            $totalActualMinutes += $minutes;
-
-            $dateKey = $s->attendance_date->format('Y-m-d');
-            $minutesByDate[$dateKey] = ($minutesByDate[$dateKey] ?? 0) + $minutes;
+        foreach ($intervalsByDate as $dateKey => $ivs) {
+            $intervalsByDate[$dateKey] = $this->mergeIntervals($ivs);
+            $minutesByDate[$dateKey] = intdiv($this->intervalSeconds($intervalsByDate[$dateKey]), 60);
+            $totalActualMinutes += $minutesByDate[$dateKey];
         }
 
-        return array_merge(['rows' => $rows, 'totalActualMinutes' => $totalActualMinutes, 'minutesByDate' => $minutesByDate], $totals);
+        return array_merge(['rows' => $rows, 'totalActualMinutes' => $totalActualMinutes, 'minutesByDate' => $minutesByDate, 'intervalsByDate' => $intervalsByDate], $totals);
     }
 
 
@@ -687,17 +703,24 @@ class StudentPracticalCardController extends Controller
         $totalMinutes = 0;
         $minutesByDate = [];
 
-        $instances = $sessions->map(function ($s) use (&$totalMinutes, &$minutesByDate) {
-            $minutes = $this->sessionDurationMinutes($s->time_in, $s->time_out);
+        $intervalsByDate = [];
+
+        $instances = $sessions->map(function ($s) use (&$totalMinutes, &$minutesByDate, &$intervalsByDate) {
+            $minutes = $this->sessionDurationMinutes($s->time_in, $s->counted_time_out);
             $totalMinutes += $minutes;
 
             $dateKey = $s->attendance_date->format('Y-m-d');
             $minutesByDate[$dateKey] = ($minutesByDate[$dateKey] ?? 0) + $minutes;
 
+            if ($iv = $this->sessionInterval($s)) {
+                $intervalsByDate[$dateKey][] = $iv;
+            }
+
             return [
                 'date' => $s->attendance_date->format('Y-m-d (D)'),
                 'time_in' => $s->time_in,
                 'time_out' => $s->time_out,
+                'counted_time_out' => $s->counted_time_out,
                 'duration' => $this->formatMinutes($minutes),
                 'vehicle' => $s->vehicle->name ?? '-',
                 'marked_by' => $s->is_auto_out
@@ -706,8 +729,13 @@ class StudentPracticalCardController extends Controller
             ];
         })->values();
 
+        foreach ($intervalsByDate as $dateKey => $ivs) {
+            $intervalsByDate[$dateKey] = $this->mergeIntervals($ivs);
+        }
+
         return [
             'title' => $title,
+            'intervalsByDate' => $intervalsByDate,
             'attended_count' => $instances->count(),
             'total_minutes' => $totalMinutes,
             'total_duration' => $this->formatMinutes($totalMinutes),
@@ -716,34 +744,15 @@ class StudentPracticalCardController extends Controller
         ];
     }
 
-    private function sumCompletedTimeByDate(
-        array $courseAttendanceByDate,
-        array $beforeCheckingByDate,
-        array $afterCheckingByDate,
-        array $theoryByDate,
-        array $practicalByDate
-    ): int {
-        $dates = array_unique(array_merge(
-            array_keys($courseAttendanceByDate),
-            array_keys($beforeCheckingByDate),
-            array_keys($afterCheckingByDate),
-            array_keys($theoryByDate),
-            array_keys($practicalByDate)
-        ));
-
-        $total = 0;
-
-        foreach ($dates as $date) {
-            $total += ($courseAttendanceByDate[$date] ?? 0)
-                - ($beforeCheckingByDate[$date] ?? 0)
-                - ($afterCheckingByDate[$date] ?? 0)
-                - ($theoryByDate[$date] ?? 0)
-                - ($practicalByDate[$date] ?? 0);
-        }
-
-        return $total;
-    }
-
+    /**
+     * Course attendance "නිරීක්ෂණ මිනිත්තුව" (observation minutes) = the
+     * time inside the course attendance (in → out) that is NOT covered by
+     * Before/After Checking, Theory or Practical on that date. Worked out on
+     * merged time ranges, so overlapping sessions are only taken off once.
+     * Before, the per-date SUMS were subtracted: overlapping theory marks
+     * (or anything outside the course attendance time) could take off more
+     * than the day had, and the row showed 00:00.
+     */
     private function applyNetDurationToCourseAttendance(
         array $courseAttendance,
         array $beforeCheckingByDate,
@@ -751,24 +760,26 @@ class StudentPracticalCardController extends Controller
         array $theoryByDate,
         array $practicalByDate
     ): array {
-        $deductedDates = [];
+        $otherByDate = [];
+        foreach ([$beforeCheckingByDate, $afterCheckingByDate, $theoryByDate, $practicalByDate] as $group) {
+            foreach ($group as $dateKey => $ivs) {
+                $otherByDate[$dateKey] = array_merge($otherByDate[$dateKey] ?? [], $ivs);
+            }
+        }
+        foreach ($otherByDate as $dateKey => $ivs) {
+            $otherByDate[$dateKey] = $this->mergeIntervals($ivs);
+        }
 
+        // Each course-attendance row: its own time minus the other activity.
         $instances = collect($courseAttendance['instances'])
-            ->map(function ($instance) use (&$deductedDates, $beforeCheckingByDate, $afterCheckingByDate, $theoryByDate, $practicalByDate) {
+            ->map(function ($instance) use ($otherByDate) {
                 $dateKey = substr($instance['date'], 0, 10);
+                $iv = $this->sessionInterval((object) ['time_in' => $instance['time_in'], 'time_out' => $instance['counted_time_out'] ?? $instance['time_out']]);
 
-                [$h, $m] = array_map('intval', explode(':', $instance['duration']));
-                $net = ($h * 60) + $m;
-
-                if (!in_array($dateKey, $deductedDates, true)) {
-                    $net -= ($beforeCheckingByDate[$dateKey] ?? 0)
-                        + ($afterCheckingByDate[$dateKey] ?? 0)
-                        + ($theoryByDate[$dateKey] ?? 0)
-                        + ($practicalByDate[$dateKey] ?? 0);
-                    $deductedDates[] = $dateKey;
+                if ($iv) {
+                    $left = $this->subtractIntervals([$iv], $otherByDate[$dateKey] ?? []);
+                    $instance['duration'] = $this->formatMinutes(intdiv($this->intervalSeconds($left), 60));
                 }
-
-                $instance['duration'] = $this->formatMinutes($net);
 
                 return $instance;
             })
@@ -777,17 +788,94 @@ class StudentPracticalCardController extends Controller
 
         $courseAttendance['instances'] = $instances;
 
-        $netTotal = $this->sumCompletedTimeByDate(
-            $courseAttendance['minutesByDate'],
-            $beforeCheckingByDate,
-            $afterCheckingByDate,
-            $theoryByDate,
-            $practicalByDate
-        );
+        // Total: per date, the merged course-attendance time minus the
+        // other activity (so two overlapping course rows count once).
+        $netTotal = 0;
+        foreach ($courseAttendance['intervalsByDate'] ?? [] as $dateKey => $ivs) {
+            $left = $this->subtractIntervals($ivs, $otherByDate[$dateKey] ?? []);
+            $netTotal += intdiv($this->intervalSeconds($left), 60);
+        }
+
         $courseAttendance['total_minutes'] = $netTotal;
         $courseAttendance['total_duration'] = $this->formatMinutes($netTotal);
 
         return $courseAttendance;
+    }
+
+    /**
+     * [start, end] seconds of the day for a closed session (end past
+     * midnight wraps). Uses the counted time-out (AUTO OUT rows only up to
+     * the last real scan that day).
+     */
+    private function sessionInterval($s): ?array
+    {
+        $out = $s instanceof SubjectAttendanceSession ? $s->counted_time_out : $s->time_out;
+
+        if (!$s->time_in || !$out) {
+            return null;
+        }
+
+        $toSec = fn($t) => ((int) $t->format('H')) * 3600 + ((int) $t->format('i')) * 60 + (int) $t->format('s');
+        $start = $toSec($s->time_in);
+        $end = $toSec($out);
+
+        if ($end < $start) {
+            $end += 86400;
+        }
+
+        return [$start, $end];
+    }
+
+    /** Merge overlapping / touching [start, end] ranges. */
+    private function mergeIntervals(array $intervals): array
+    {
+        usort($intervals, fn($a, $b) => $a[0] <=> $b[0]);
+        $merged = [];
+
+        foreach ($intervals as [$start, $end]) {
+            if ($merged && $start <= $merged[count($merged) - 1][1]) {
+                $merged[count($merged) - 1][1] = max($merged[count($merged) - 1][1], $end);
+            } else {
+                $merged[] = [$start, $end];
+            }
+        }
+
+        return $merged;
+    }
+
+    private function intervalSeconds(array $merged): int
+    {
+        return array_sum(array_map(fn($iv) => max(0, $iv[1] - $iv[0]), $merged));
+    }
+
+    /** $base minus $cut (both lists of [start, end]); result merged. */
+    private function subtractIntervals(array $base, array $cut): array
+    {
+        $result = [];
+        $cut = $this->mergeIntervals($cut);
+
+        foreach ($this->mergeIntervals($base) as [$start, $end]) {
+            $pieces = [[$start, $end]];
+            foreach ($cut as [$cs, $ce]) {
+                $next = [];
+                foreach ($pieces as [$ps, $pe]) {
+                    if ($ce <= $ps || $cs >= $pe) {
+                        $next[] = [$ps, $pe];
+                        continue;
+                    }
+                    if ($cs > $ps) {
+                        $next[] = [$ps, $cs];
+                    }
+                    if ($ce < $pe) {
+                        $next[] = [$ce, $pe];
+                    }
+                }
+                $pieces = $next;
+            }
+            $result = array_merge($result, $pieces);
+        }
+
+        return $result;
     }
 
     private function formatPlannedTime($value): string

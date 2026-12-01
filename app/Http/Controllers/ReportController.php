@@ -2172,7 +2172,8 @@ class ReportController extends Controller
         $totalCount = (clone $query)->count();
         $inProgressCount = (clone $query)->whereNull('time_out')->count();
         $totalMinutes = (clone $query)->whereNotNull('time_out')
-            ->selectRaw('SUM(TIMESTAMPDIFF(MINUTE, time_in, time_out)) as total')
+            // AUTO OUT rows counted only up to the last real scan that day.
+            ->selectRaw('SUM(TIMESTAMPDIFF(MINUTE, subject_attendance_sessions.time_in, ' . \App\Models\SubjectAttendanceSession::countedTimeOutSql() . ')) as total')
             ->value('total') ?? 0;
 
         $typeBreakdown = collect([

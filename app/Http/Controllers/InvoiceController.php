@@ -73,7 +73,13 @@ class InvoiceController extends Controller
                 'fee_invoices.*',
                 'students.student_name',
                 'students.admission_number',
-                'student_categories.category_name',
+                // The invoice's own category (saved when it was created). Old
+                // invoices (before ~May 2026) never saved one — those show the
+                // student's CURRENT category, marked "(current)" so it isn't
+                // mistaken for the category at invoice time.
+                DB::raw("CASE WHEN fee_invoices.student_category_id IS NULL AND student_categories.category_name IS NOT NULL
+                    THEN CONCAT(student_categories.category_name, ' (current)')
+                    ELSE student_categories.category_name END AS category_name"),
                 'branches.name as branch_name',
                 'fee_types.name as fee_type_name',
                 'courses.name as course_name',

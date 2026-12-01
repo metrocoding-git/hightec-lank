@@ -26,15 +26,18 @@ class ScanAttendanceController extends Controller
     private const CHECKPOINT_COURSE_IDS = [38];
 
     /**
-     * "auto attendance ra 12ta wadanna, time eka 6.30ta off wuna wage out
-     * nokarapu okkoma — course attendance, theory attendance, practical
-     * attendance" — every attendance session left without a time-out (Daily
-     * course attendance, Theory and Practical; not Before/After Checking) is
-     * closed as if the student went out at 6:30 PM on that session's own
-     * date. A session that started after 6:30 PM is closed at its own
-     * time-in (0 minutes).
+     * "auto out karana eka 11.59 p.m time eka dala gahanna" — every
+     * attendance session left without a time-out (Daily course attendance,
+     * Theory and Practical; not Before/After Checking) is closed with
+     * 11:59 PM of that session's own date as its time-out, so it's plainly a
+     * system time, not a scan. (Was 6:30 PM — that cut evening-batch
+     * students who came in after 6 PM down to 0 minutes.)
+     *
+     * When time is COUNTED, an AUTO OUT row only counts up to the student's
+     * last real scan that day (SubjectAttendanceSession::$counted_time_out),
+     * so a forgotten out scan doesn't add hours nobody did.
      */
-    public const AUTO_OUT_TIME = '18:30:00';
+    public const AUTO_OUT_TIME = '23:59:00';
 
     /**
      * Runs every night at midnight (routes/console.php) and closes every
@@ -48,7 +51,7 @@ class ScanAttendanceController extends Controller
     /**
      * Theory / Practical sessions are auto-closed only from this date on.
      * Older open ones (hundreds, back to August in the data) are left as
-     * they are: closing them all at 6:30 PM at once would credit hours of
+     * they are: closing them all at once (old evidence, no real out time) would credit hours of
      * practice time nobody did and could make students "complete". Set to
      * null to close the old ones too. Daily (course) attendance is closed
      * for every previous day, as before.
@@ -67,7 +70,7 @@ class ScanAttendanceController extends Controller
      * note written on those rows, so anyone reading it knows the time-out
      * was missed and filled in by the system, not scanned.
      */
-    public const AUTO_OUT_NOTE_FULL = 'Auto time-out (no out scan) — out scan was missed; time-out 6:30 PM entered by the system';
+    public const AUTO_OUT_NOTE_FULL = 'Auto time-out (no out scan) — out scan was missed; time-out 11:59 PM entered by the system';
 
     /**
      * "can be attendace mark after genarate certificate" — attendance
@@ -452,6 +455,12 @@ class ScanAttendanceController extends Controller
                     ->first(['id', 'vehicle_id']);
                 $isOpen = (bool) $openSession;
 
+                // "e subject eka issarahin kiparak karada (before 1x, 2x)
+                // wenuwata — complete da nadda time eken, complete naththan
+                // thawa kochchara time ekak oneda" — practice time done vs
+                // required for this subject (same rule as the Practical Card).
+                $progress = $this->practiceProgress($student->id, $enrolment->intake_id, $enrolment->course_id, $s->id);
+
                 $existing = $subjects->get($s->id);
                 $subjects->put($s->id, [
                     'name' => $s->name,
@@ -459,6 +468,7 @@ class ScanAttendanceController extends Controller
                     'done_today' => max($existing['done_today'] ?? 0, $doneToday),
                     'is_open' => ($existing['is_open'] ?? false) || $isOpen,
                     'open_vehicle_id' => $existing['open_vehicle_id'] ?? optional($openSession)->vehicle_id,
+                    'progress' => $existing['progress'] ?? $progress,
                 ]);
             }
 
@@ -507,6 +517,7 @@ class ScanAttendanceController extends Controller
                 'done_today' => $data['done_today'],
                 'is_open' => $data['is_open'],
                 'open_vehicle_id' => $data['open_vehicle_id'] ?? null,
+                'progress' => $data['progress'] ?? null,
             ])->values(),
             'vehicles' => $vehicles,
         ]);
@@ -926,14 +937,15 @@ class ScanAttendanceController extends Controller
             ->where('course_id', $courseId)
             ->whereIn('subject_id', $subjects->pluck('id'))
             ->whereNull('checkpoint_type')
-            ->get(['subject_id', 'time_in', 'time_out'])
+            ->get(['subject_id', 'time_in', 'time_out', 'student_id', 'attendance_date', 'marked_out_by', 'note'])
             ->groupBy('subject_id')
             ->map(fn($sessions) => $sessions->sum(function ($s) {
                 if (!$s->time_in || !$s->time_out) {
                     return 0;
                 }
+                // AUTO OUT rows count only up to the last real scan that day.
                 $start = \Illuminate\Support\Carbon::parse($s->time_in->format('H:i:s'));
-                $end = \Illuminate\Support\Carbon::parse($s->time_out->format('H:i:s'));
+                $end = \Illuminate\Support\Carbon::parse($s->counted_time_out->format('H:i:s'));
                 if ($end->lessThan($start)) {
                     $end->addDay();
                 }
@@ -1002,10 +1014,11 @@ class ScanAttendanceController extends Controller
             ->notCheckpoint()
             ->whereNotNull('time_in')
             ->whereNotNull('time_out')
-            ->get(['time_in', 'time_out'])
+            ->get(['time_in', 'time_out', 'student_id', 'attendance_date', 'marked_out_by', 'note'])
             ->sum(function ($s) {
+                // AUTO OUT rows count only up to the last real scan that day.
                 $start = \Illuminate\Support\Carbon::parse($s->time_in->format('H:i:s'));
-                $end = \Illuminate\Support\Carbon::parse($s->time_out->format('H:i:s'));
+                $end = \Illuminate\Support\Carbon::parse($s->counted_time_out->format('H:i:s'));
                 if ($end->lessThan($start)) {
                     $end->addDay();
                 }
@@ -1193,8 +1206,8 @@ class ScanAttendanceController extends Controller
     /**
      * Closes EVERY attendance session (Daily course attendance, Theory,
      * Practical — not Before/After Checking) that still has no time-out on
-     * a PREVIOUS day. Time-out written = 6:30 PM on the session's own date
-     * (AUTO_OUT_TIME), or its own time-in if it started after 6:30 PM.
+     * a PREVIOUS day. Time-out written = 11:59 PM on the session's own date
+     * (AUTO_OUT_TIME), or its own time-in if that is somehow later.
      *
      * Rows are left with marked_out_by empty and note AUTO_OUT_NOTE_FULL, so
      * they are shown as "AUTO OUT" everywhere. Each run is logged and its time
@@ -1228,7 +1241,7 @@ class ScanAttendanceController extends Controller
                 $date = $session->attendance_date->toDateString();
                 $timeOut = \Illuminate\Support\Carbon::parse($date . ' ' . self::AUTO_OUT_TIME);
 
-                // Started after 6:30 PM — close at its own time-in.
+                // Time-in later than 11:59 PM can't really happen — guard anyway.
                 if ($session->time_in && $session->time_in->gt($timeOut)) {
                     $timeOut = $session->time_in->copy();
                 }
