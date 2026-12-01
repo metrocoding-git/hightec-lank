@@ -671,10 +671,11 @@ class StudentAssessmentController extends Controller
             ->where('course_id', $courseId)
             ->whereIn('subject_id', $subjects->pluck('id'))
             ->whereNull('checkpoint_type')
-            ->get(['subject_id', 'time_in', 'time_out'])
+            ->get(['subject_id', 'time_in', 'time_out', 'student_id', 'attendance_date', 'marked_out_by', 'note'])
             ->groupBy('subject_id')
             ->map(function ($sessions) {
-                return $sessions->sum(fn($s) => $this->sessionDurationMinutes($s->time_in, $s->time_out));
+                // AUTO OUT rows count only up to the last real scan that day.
+                return $sessions->sum(fn($s) => $this->sessionDurationMinutes($s->time_in, $s->counted_time_out));
             });
 
         $completed = 0;

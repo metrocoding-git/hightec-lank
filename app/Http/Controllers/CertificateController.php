@@ -324,26 +324,37 @@ class CertificateController extends Controller
     }
 
     /**
-     * Batched "Student Category (from the course-related invoice)" lookup
-     * for the whole $assessments list in ONE query — copied verbatim from
-     * StudentAssessmentController::resolveCourseCategoriesForRecent().
-     * Deliberately duplicated rather than calling into that controller
-     * (this app has no shared base/trait between them; see the
-     * doc-comment on countSubjectCompletion() below for the same
-     * reasoning) — kept byte-for-byte identical on purpose so the two
-     * lists' "Student Category" column can never silently drift apart.
+     * Batched "Student Category" lookup for the whole $assessments list.
+     *
+     * "certificate ekedi invoice eke category eka ganne... eke ganna one
+     * addintake eke eta adala eke category eka" — the category now comes
+     * from the enrolment itself (Student Intake & Courses row the
+     * assessment belongs to: student_courses.student_category_id). Only
+     * when that row has no category is the course invoice's category (the
+     * previous source) used, then the student's own category.
+     *
+     * Keyed "student_id-course_id" (template course) like before, so the
+     * view and Excel export are unchanged; each value has ->category_name.
      */
     private function resolveCourseCategoriesForRecent($recent)
     {
-        $pairs = $recent
-            ->map(fn($a) => ['student_id' => $a->student_id, 'course_id' => optional($a->template->course)->id])
-            ->filter(fn($p) => $p['course_id']);
-
-        if ($pairs->isEmpty()) {
+        $recent = collect($recent);
+        if ($recent->isEmpty()) {
             return collect();
         }
 
-        $rows = DB::table('fee_invoices')
+        // 1) From the enrolment (Add Intake).
+        $enrolmentCategory = DB::table('student_courses')
+            ->join('student_categories', 'student_categories.id', '=', 'student_courses.student_category_id')
+            ->whereIn('student_courses.id', $recent->pluck('student_course_id')->filter()->unique())
+            ->pluck('student_categories.category_name', 'student_courses.id');
+
+        // 2) Fallback: the course invoice's category (previous behaviour).
+        $pairs = $recent
+            ->map(fn($a) => ['student_id' => $a->student_id, 'course_id' => optional(optional($a->template)->course)->id])
+            ->filter(fn($p) => $p['course_id']);
+
+        $invoiceCategory = $pairs->isEmpty() ? collect() : DB::table('fee_invoices')
             ->join('paid_courses', 'paid_courses.invoice_id', '=', 'fee_invoices.id')
             ->leftJoin('students', 'students.id', '=', 'fee_invoices.student_id')
             ->leftJoin('student_categories', function ($join) {
@@ -357,9 +368,21 @@ class CertificateController extends Controller
             ->whereIn('paid_courses.course_id', $pairs->pluck('course_id')->unique())
             ->where('fee_invoices.payment_status', '!=', 'returned')
             ->select('fee_invoices.student_id', 'paid_courses.course_id', 'student_categories.category_name')
-            ->get();
+            ->get()
+            ->keyBy(fn($r) => $r->student_id . '-' . $r->course_id);
 
-        return $rows->keyBy(fn($r) => $r->student_id . '-' . $r->course_id);
+        $out = collect();
+        foreach ($recent as $a) {
+            $key = $a->student_id . '-' . optional(optional($a->template)->course)->id;
+            $name = $enrolmentCategory->get($a->student_course_id)
+                ?? optional($invoiceCategory->get($key))->category_name;
+
+            if ($name !== null && !$out->has($key)) {
+                $out->put($key, (object) ['category_name' => $name]);
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -393,10 +416,11 @@ class CertificateController extends Controller
             ->where('course_id', $courseId)
             ->whereIn('subject_id', $subjects->pluck('id'))
             ->whereNull('checkpoint_type')
-            ->get(['subject_id', 'time_in', 'time_out'])
+            ->get(['subject_id', 'time_in', 'time_out', 'student_id', 'attendance_date', 'marked_out_by', 'note'])
             ->groupBy('subject_id')
             ->map(function ($sessions) {
-                return $sessions->sum(fn($s) => $this->sessionDurationMinutes($s->time_in, $s->time_out));
+                // AUTO OUT rows count only up to the last real scan that day.
+                return $sessions->sum(fn($s) => $this->sessionDurationMinutes($s->time_in, $s->counted_time_out));
             });
 
         $completed = 0;
@@ -494,6 +518,8 @@ class CertificateController extends Controller
 
         $issueDate = $data['issue_date'] ?? now()->toDateString();
         $courseEndDate = Carbon::parse($data['course_end_date'])->startOfDay();
+
+        $this->allowLongBulkRequest();
 
         $created = [];
         $skipped = [];
@@ -678,6 +704,7 @@ class CertificateController extends Controller
                 continue;
             }
 
+            try {
             $certificate = DB::transaction(function () use ($assessment, $certificateTemplate, $issueDate, $courseEndDate) {
                 // "certificate want serial number. template has serial
                 // then add number order" — a template with a Serial
@@ -723,6 +750,13 @@ class CertificateController extends Controller
 
                 return $certificate;
             });
+            } catch (\Throwable $e) {
+                // One certificate failing (e.g. its PDF can't be written)
+                // must not stop the rest — the transaction above already
+                // rolled this one back.
+                $skipped[] = ['id' => $assessmentId, 'reason' => $this->bulkFailureReason($assessment, $e)];
+                continue;
+            }
 
             $created[] = $certificate->id;
         }
@@ -732,6 +766,45 @@ class CertificateController extends Controller
             'created' => $created,
             'skipped' => $skipped,
         ]);
+    }
+
+    /**
+     * "certificate godak eka para select karala sign karanna yaddi error
+     * eka enawa" — generating / signing / downloading many certificates at
+     * once renders a PDF per certificate, which can take longer than PHP's
+     * normal 30-second limit. Lift the limit for these requests (the page
+     * also sends them in batches).
+     */
+    private function allowLongBulkRequest(): void
+    {
+        @set_time_limit(0);
+        @ini_set('memory_limit', '1024M');
+        @ignore_user_abort(true);
+    }
+
+    /** Readable reason for one certificate that failed inside a bulk action (and log it). */
+    private function bulkFailureReason($assessment, \Throwable $e): string
+    {
+        \Illuminate\Support\Facades\Log::error('Certificate bulk action failed: ' . $e->getMessage(), [
+            'assessment_id' => optional($assessment)->id,
+            'file' => $e->getFile() . ':' . $e->getLine(),
+        ]);
+
+        $who = $assessment instanceof StudentAssessment ? $this->studentLabel($assessment) : 'A certificate';
+
+        return "{$who}: could not create the certificate PDF — " . $e->getMessage();
+    }
+
+    /** The drawn/uploaded signature could not be saved — say why instead of "Server Error". */
+    private function signatureSaveError(\Throwable $e)
+    {
+        \Illuminate\Support\Facades\Log::error('Certificate signature could not be saved: ' . $e->getMessage());
+
+        return response()->json([
+            'success' => false,
+            'message' => 'The signature could not be saved on the server: ' . $e->getMessage()
+                . ' (check that the storage folder is writable by the web server).',
+        ], 500);
     }
 
     /**
@@ -856,9 +929,15 @@ class CertificateController extends Controller
             return response()->json(['success' => false, 'message' => 'Director Training signature is required (draw or upload).'], 422);
         }
 
-        $path = $request->hasFile('conductor_signature_file')
-            ? $this->storeUploadedSignature($request->file('conductor_signature_file'), 'conductor')
-            : $this->storeSignatureData($data['conductor_signature_data'], 'conductor');
+        $this->allowLongBulkRequest();
+
+        try {
+            $path = $request->hasFile('conductor_signature_file')
+                ? $this->storeUploadedSignature($request->file('conductor_signature_file'), 'conductor')
+                : $this->storeSignatureData($data['conductor_signature_data'], 'conductor');
+        } catch (\Throwable $e) {
+            return $this->signatureSaveError($e);
+        }
 
         $signed = [];
         $skipped = [];
@@ -875,12 +954,18 @@ class CertificateController extends Controller
                 continue;
             }
 
-            $certificate->conductor_signature_path = $path;
-            $certificate->conductor_signed_by = Auth::id();
-            $certificate->conductor_signed_at = now();
-            $certificate->status = 'conductor_signed';
-            $certificate->pdf_path = $this->renderCertificatePdf($certificate);
-            $certificate->save();
+            try {
+                $certificate->conductor_signature_path = $path;
+                $certificate->conductor_signed_by = Auth::id();
+                $certificate->conductor_signed_at = now();
+                $certificate->status = 'conductor_signed';
+                $certificate->pdf_path = $this->renderCertificatePdf($certificate);
+                $certificate->save();
+            } catch (\Throwable $e) {
+                // Not saved — this one stays "generated"; carry on with the rest.
+                $skipped[] = ['id' => $certId, 'reason' => $this->bulkFailureReason($certificate->studentAssessment, $e)];
+                continue;
+            }
 
             $signed[] = $certificate->id;
         }
@@ -914,9 +999,15 @@ class CertificateController extends Controller
             return response()->json(['success' => false, 'message' => 'Managing Director signature is required (draw or upload).'], 422);
         }
 
-        $path = $request->hasFile('owner_signature_file')
-            ? $this->storeUploadedSignature($request->file('owner_signature_file'), 'owner')
-            : $this->storeSignatureData($data['owner_signature_data'], 'owner');
+        $this->allowLongBulkRequest();
+
+        try {
+            $path = $request->hasFile('owner_signature_file')
+                ? $this->storeUploadedSignature($request->file('owner_signature_file'), 'owner')
+                : $this->storeSignatureData($data['owner_signature_data'], 'owner');
+        } catch (\Throwable $e) {
+            return $this->signatureSaveError($e);
+        }
 
         $approved = [];
         $skipped = [];
@@ -933,13 +1024,19 @@ class CertificateController extends Controller
                 continue;
             }
 
-            $certificate->owner_signature_path = $path;
-            $certificate->owner_signed_by = Auth::id();
-            $certificate->owner_signed_at = now();
-            $certificate->status = 'approved';
-            $certificate->pv_number = $this->nextPvNumber();
-            $certificate->pdf_path = $this->renderCertificatePdf($certificate);
-            $certificate->save();
+            try {
+                $certificate->owner_signature_path = $path;
+                $certificate->owner_signed_by = Auth::id();
+                $certificate->owner_signed_at = now();
+                $certificate->status = 'approved';
+                $certificate->pv_number = $this->nextPvNumber();
+                $certificate->pdf_path = $this->renderCertificatePdf($certificate);
+                $certificate->save();
+            } catch (\Throwable $e) {
+                // Not saved — this one stays "Director Training signed".
+                $skipped[] = ['id' => $certId, 'reason' => $this->bulkFailureReason($certificate->studentAssessment, $e)];
+                continue;
+            }
 
             $approved[] = $certificate->id;
         }
@@ -1117,7 +1214,7 @@ class CertificateController extends Controller
         }
 
         // Large batches: give the merge enough time/memory.
-        @set_time_limit(300);
+        $this->allowLongBulkRequest();
 
         $merged = new \setasign\Fpdi\Fpdi();
         $merged->SetAutoPageBreak(false);

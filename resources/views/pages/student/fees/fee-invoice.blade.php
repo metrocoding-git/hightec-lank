@@ -400,6 +400,16 @@
                             </div>
                         </div>
 
+                        {{-- "note ekak danna invoice list eke, eke export walay — meke thiyena
+                             category eka student ge e wele thiyena category eka, future category
+                             eka neme" --}}
+                        <div class="alert alert-info py-2 px-3 mb-15" style="font-size: 13px;">
+                            <strong>Note:</strong> "Stu Category" is the student's category <strong>when the
+                            invoice was created</strong> — not a category the student was moved to later.
+                            Invoices that didn't save a category show the student's current category,
+                            marked "(current)".
+                        </div>
+
                         <div class="row">
                             <div class="col-lg-12">
                                 <x-table>
@@ -411,7 +421,7 @@
                                                 <th>Fee Name</th>
                                                 <th>@lang('common.student')</th>
                                                 <th>NIC No.</th>
-                                                <th>Stu Category</th>
+                                                <th title="The student's category when the invoice was created — not a later category">Stu Category (at invoice time)</th>
                                                 <th>Branch</th>
                                                 <th>@lang('admin.admission_no')</th>
                                                 <th>@lang('accounts.amount')(Rs)</th>
@@ -1202,6 +1212,10 @@
             ]
         });
 
+        // Shown at the top of the PDF / Excel / Print exports (CSV can't
+        // carry a note — its column header says "(at invoice time)").
+        var INVOICE_CATEGORY_NOTE = "Note: \"Stu Category\" is the student's category when the invoice was created — not a category the student was moved to later. Invoices that didn't save a category show the student's current category, marked (current).";
+
         var table = $('#table_id').DataTable({
             scrollX: true,
             serverSide: true,
@@ -1215,6 +1229,7 @@
             buttons: [{
                     extend: 'pdf',
                     title: getFileName(),
+                    messageTop: INVOICE_CATEGORY_NOTE,
                     text: '<i class="fa fa-file-pdf-o"></i>',
                     exportOptions: {
                         columns: ':visible'
@@ -1231,6 +1246,7 @@
                 {
                     extend: 'excel',
                     title: getFileName(),
+                    messageTop: INVOICE_CATEGORY_NOTE,
                     text: '<i class="fa fa-file-excel-o"></i>',
                     exportOptions: {
                         columns: ':visible'
@@ -1239,6 +1255,7 @@
                 {
                     extend: 'print',
                     title: getFileName(),
+                    messageTop: INVOICE_CATEGORY_NOTE,
                     text: '<i class="fa fa-print"></i>',
                     exportOptions: {
                         columns: ':visible'
