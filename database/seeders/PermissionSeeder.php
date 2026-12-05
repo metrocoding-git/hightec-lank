@@ -218,6 +218,7 @@ class PermissionSeeder extends Seeder
             'reports.nvq-payment.export',
             'reports.nvq-practical-completion',
             'reports.nvq-practical-completion.export',
+            'invoice-payments.export',
             'reports.item-stock',
             'reports.item-stock.export',
             'leave.my',
