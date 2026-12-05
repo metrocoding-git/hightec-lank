@@ -315,6 +315,7 @@ return [
                     'buttons' => [
                         ['key' => 'invoice-payments.print', 'label' => 'Print'],
                         ['key' => 'invoice-payments.bulk-back', 'label' => 'Back'],
+                        ['key' => 'invoice-payments.export', 'label' => 'Export (Excel / CSV)'],
                     ],
                 ],
             ],
