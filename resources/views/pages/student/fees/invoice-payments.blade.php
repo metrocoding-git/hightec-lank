@@ -127,6 +127,7 @@
         // Permission keys from config_permissions.php ("Fees" category, Payment for Credit Invoice window).
         $canUpdateInvoicePayment = Auth::user()->hasPermission('invoice-payments.bulk-pending');
         $canBackInvoicePayment = Auth::user()->hasPermission('invoice-payments.bulk-back');
+        $canExportInvoicePayment = Auth::user()->hasPermission('invoice-payments.export');
     @endphp
     <section class="sms-breadcrumb mb-20 up_breadcrumb">
         <div class="container-fluid">
@@ -196,6 +197,27 @@
                     </div>
                 </div>
             </div>
+
+            {{-- Export ALL rows matching the filters above (not only the page
+                 the table shows) — same columns as the table. --}}
+            @if ($canExportInvoicePayment)
+                <div class="white-box mb-10">
+                    <div class="row">
+                        <div class="col-lg-6 mb-2 mb-lg-0">
+                            <a href="#" class="primary-btn small fix-gr-bg col-12 p-2 text-center d-block js-invoice-payment-export"
+                                data-format="xlsx">
+                                <span class="ti-download pr-2"></span>Export Excel (all filtered rows)
+                            </a>
+                        </div>
+                        <div class="col-lg-6">
+                            <a href="#" class="primary-btn small fix-gr-bg col-12 p-2 text-center d-block js-invoice-payment-export"
+                                data-format="csv">
+                                <span class="ti-download pr-2"></span>Export CSV (all filtered rows)
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            @endif
 
             @if ($canUpdateInvoicePayment || $canBackInvoicePayment)
                 <div class="white-box">
@@ -346,6 +368,21 @@
 
 @push('script')
     <script>
+        // Export Excel / CSV: the server applies the same filters as the
+        // table (date range, branch, status, student, table search box).
+        $(document).on('click', '.js-invoice-payment-export', function(e) {
+            e.preventDefault();
+            const params = new URLSearchParams({
+                format: $(this).data('format'),
+                date_range: $('#date_range').val() || '',
+                branch_id: $('#branch-select').val() || '',
+                payment_status: $('#status-select').val() || 'all',
+                student_search: $('#student-search').val() || '',
+                q: ($('#table_id').length && $.fn.DataTable.isDataTable('#table_id')) ? $('#table_id').DataTable().search() : '',
+            });
+            window.location.href = @json(route('invoice-payments.export')) + '?' + params.toString();
+        });
+
         $(document).ready(function() {
 
             // Initialize date range picker

@@ -393,9 +393,14 @@ class InvoicePaymentController extends Controller
     }
 
 
-    public function pendingDatatable(Request $request)
+    /**
+     * "Payment for Credit Invoice" list query with the page's filters:
+     * branch, student (Reg No / Name / NIC), date range (open date, or last
+     * confirm date for Completed), status, and the table's search box.
+     * Used by the table (pendingDatatable) and the export (pendingExport).
+     */
+    private function pendingFilteredQuery(Request $request)
     {
-
         $query = InvoicesPayments::query()
             ->where('payment_method', 'Invoice')
             ->whereNotNull('payment_invoice_number')
@@ -475,9 +480,12 @@ class InvoicePaymentController extends Controller
             }
         }
 
-        if ($request->has('search') && $request->search['value'] != '') {
+        // Table search box (DataTables sends search[value]; the export
+        // sends it as q).
+        $search = is_array($request->search) ? ($request->search['value'] ?? '') : (string) $request->input('q', '');
 
-            $search = $request->search['value'];
+        if ($search !== '') {
+
 
             $query->where(function ($q) use ($search) {
 
@@ -509,6 +517,15 @@ class InvoicePaymentController extends Controller
             });
         }
 
+
+        return $query;
+    }
+
+    public function pendingDatatable(Request $request)
+    {
+        // Filters shared with the Excel / CSV export (pendingFilteredQuery),
+        // so the export always holds exactly what the table shows.
+        $query = $this->pendingFilteredQuery($request);
 
         return DataTables::of($query)
 
@@ -677,6 +694,200 @@ class InvoicePaymentController extends Controller
             ->rawColumns(['select', 'action'])
             ->make(true);
     }
+    /**
+     * "payment for credit invoice eke excel or csv export karanna, filter
+     * thiyenawa nam filter ekata anuwa all data" — every row the table shows
+     * with the current filters (all pages, not just the visible one), with
+     * the same columns. ?format=csv for CSV, otherwise Excel (.xlsx) with
+     * real numbers and dates.
+     */
+    public function pendingExport(Request $request)
+    {
+        @set_time_limit(0);
+        @ini_set('memory_limit', '1024M');
+
+        $csv = $request->input('format') === 'csv';
+
+        $groups = $this->pendingFilteredQuery($request)->get();
+        $numbers = $groups->pluck('payment_invoice_number')->all();
+
+        // All payment rows of those invoice numbers, loaded once (the table
+        // looks them up row by row).
+        $paymentsByNumber = collect();
+        foreach (array_chunk($numbers, 1000) as $chunk) {
+            $paymentsByNumber = $paymentsByNumber->concat(
+                InvoicesPayments::with([
+                    'invoice:id,student_id,branch_id',
+                    'invoice.branch:id,name',
+                    'invoice.student:id,student_name,admission_number,student_category_id',
+                    'invoice.student.studentCategory:id,category_name',
+                    'createUser:id,name',
+                    'updateUser:id,name',
+                ])
+                    ->whereIn('payment_invoice_number', $chunk)
+                    ->orderBy('id')
+                    ->get()
+            );
+        }
+        $paymentsByNumber = $paymentsByNumber->groupBy('payment_invoice_number');
+
+        $date = function ($value, bool $withTime = false) use ($csv) {
+            if (!$value) {
+                return null;
+            }
+            $c = \Illuminate\Support\Carbon::parse($value);
+            if ($csv) {
+                return $c->format($withTime ? 'Y-m-d H:i' : 'Y-m-d');
+            }
+
+            return $withTime ? $c : $c->startOfDay();
+        };
+
+        $rows = [];
+        foreach ($groups->values() as $i => $g) {
+            $payments = $paymentsByNumber->get($g->payment_invoice_number, collect());
+            $first = $payments->first();
+            $creator = $payments->firstWhere('id', $g->id) ?? $first;
+            $lastUpdated = $payments->sortByDesc('updated_at')->first();
+            $completed = (int) $g->pending_count === 0;
+            $lastConfirmed = $completed
+                ? $payments->where('invoice_payment_confirm', 1)->sortByDesc('updated_at')->first()
+                : null;
+
+            $rows[] = [
+                $i + 1,
+                $g->payment_invoice_number,
+                $first?->customer_name ?? '',
+                $first?->invoice?->branch?->name ?? '',
+                $first?->invoice?->student?->student_name ?? '',
+                $first?->invoice?->student?->studentCategory?->category_name ?? '',
+                $first?->invoice?->student?->admission_number ?? '',
+                round((float) $g->total_amount, 2),
+                round((float) $g->total_confirm_amount, 2),
+                $completed ? 'Completed' : 'Pending',
+                (int) $g->total_count,
+                (int) $g->confirmed_count,
+                $date($g->payment_invoice_open_date),
+                $date($lastConfirmed?->updated_at),
+                $date($g->created_at, true),
+                $date($g->updated_at, true),
+                $creator?->createUser?->name ?? '',
+                $lastUpdated?->updateUser?->name ?? '',
+                $first?->invoice_payment_note ?? '',
+            ];
+        }
+
+        $headings = [
+            'No', 'Invoice Receipt No', 'Customer', 'Branch', 'Student Name', 'Student Category',
+            'Admission Number', 'Total Amount', 'Confirmed Amount', 'Status', 'Payments',
+            'Confirmed Payments', 'Create Date', 'Complete Date', 'Created At', 'Updated At',
+            'Created By', 'Updated By', 'Note',
+        ];
+
+        $fileName = 'Payment-for-Credit-Invoice_' . now()->format('Y-m-d_His');
+
+        if ($csv) {
+            $export = new class($rows, $headings) implements
+                \Maatwebsite\Excel\Concerns\FromArray,
+                \Maatwebsite\Excel\Concerns\WithStrictNullComparison, // keep 0 as 0, not an empty cell
+                \Maatwebsite\Excel\Concerns\WithHeadings {
+                public function __construct(private array $rows, private array $headings) {}
+
+                public function array(): array
+                {
+                    return $this->rows;
+                }
+
+                public function headings(): array
+                {
+                    return $this->headings;
+                }
+            };
+
+            return \Maatwebsite\Excel\Facades\Excel::download($export, $fileName . '.csv', \Maatwebsite\Excel\Excel::CSV, [
+                'Content-Type' => 'text/csv',
+            ]);
+        }
+
+        $title = 'Payment for Credit Invoice — ' . $this->pendingFilterSummary($request);
+
+        $export = new class($rows, $headings, $title) implements
+            \Maatwebsite\Excel\Concerns\FromArray,
+            \Maatwebsite\Excel\Concerns\WithStrictNullComparison, // keep 0 as 0, not an empty cell
+            \Maatwebsite\Excel\Concerns\WithHeadings,
+            \Maatwebsite\Excel\Concerns\ShouldAutoSize,
+            \Maatwebsite\Excel\Concerns\WithColumnFormatting,
+            \Maatwebsite\Excel\Concerns\WithStyles,
+            \Maatwebsite\Excel\Concerns\WithTitle {
+            public function __construct(private array $rows, private array $headings, private string $title) {}
+
+            public function array(): array
+            {
+                return $this->rows;
+            }
+
+            public function headings(): array
+            {
+                return [[$this->title], $this->headings];
+            }
+
+            public function columnFormats(): array
+            {
+                return [
+                    'H' => '#,##0.00',
+                    'I' => '#,##0.00',
+                    'M' => 'yyyy-mm-dd',
+                    'N' => 'yyyy-mm-dd',
+                    'O' => 'yyyy-mm-dd hh:mm',
+                    'P' => 'yyyy-mm-dd hh:mm',
+                ];
+            }
+
+            public function styles(\PhpOffice\PhpSpreadsheet\Worksheet\Worksheet $sheet)
+            {
+                $last = count($this->rows) + 2;
+                $sheet->freezePane('A3');
+                $sheet->setAutoFilter('A2:S' . max(2, $last));
+                // Totals under the amount columns.
+                $sheet->setCellValue('G' . ($last + 1), 'Total');
+                $sheet->setCellValue('H' . ($last + 1), '=SUM(H3:H' . $last . ')');
+                $sheet->setCellValue('I' . ($last + 1), '=SUM(I3:I' . $last . ')');
+                $sheet->getStyle('G' . ($last + 1) . ':I' . ($last + 1))->getFont()->setBold(true);
+                $sheet->getStyle('H' . ($last + 1) . ':I' . ($last + 1))->getNumberFormat()->setFormatCode('#,##0.00');
+
+                return [1 => ['font' => ['bold' => true, 'size' => 12]], 2 => ['font' => ['bold' => true]]];
+            }
+
+            public function title(): string
+            {
+                return 'Credit Invoice Payments';
+            }
+        };
+
+        return \Maatwebsite\Excel\Facades\Excel::download($export, $fileName . '.xlsx');
+    }
+
+    /** One line describing the filters used, for the top of the Excel sheet. */
+    private function pendingFilterSummary(Request $request): string
+    {
+        $parts = [];
+        if ($request->filled('date_range')) {
+            $parts[] = ($request->payment_status === 'completed' ? 'Completed ' : 'Opened ') . $request->date_range;
+        }
+        if ($request->filled('branch_id')) {
+            $parts[] = 'Branch: ' . (Branch::whereKey($request->branch_id)->value('name') ?? $request->branch_id);
+        }
+        $parts[] = 'Status: ' . ucfirst($request->input('payment_status') ?: 'all');
+        if ($request->filled('student_search')) {
+            $parts[] = 'Student: ' . $request->student_search;
+        }
+        if ($request->filled('q')) {
+            $parts[] = 'Search: ' . $request->q;
+        }
+
+        return implode(' | ', $parts) . ' — exported ' . now()->format('Y-m-d h:i A');
+    }
+
     function getBranchCode($branchName)
     {
         // Take first 2 letters of the branch name in uppercase
