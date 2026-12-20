@@ -194,7 +194,7 @@ class StudentPracticalCardController extends Controller
         $statusRank = ['start' => 0, 'complete' => 0, 'pending' => 1, 'return' => 2];
 
         $relevantCourseByStudent = $courseQuery
-            ->get(['id', 'student_id', 'course_id', 'intake_id', 'status'])
+            ->get(['id', 'student_id', 'course_id', 'intake_id', 'status', 'student_category_id'])
             ->groupBy('student_id')
             ->map(function ($rows) use ($statusRank) {
                 return $rows->groupBy('course_id')
@@ -208,6 +208,12 @@ class StudentPracticalCardController extends Controller
 
         $studentCourseIds = $relevantCourseByStudent->pluck('id')->filter()->values();
 
+        // Category of that enrolment (Student Intake & Courses), like the card.
+        $categoryNames = \App\Models\StudentCategory::whereIn(
+            'id',
+            $relevantCourseByStudent->pluck('student_category_id')->filter()->unique()
+        )->pluck('category_name', 'id');
+
         $assessmentsByStudentCourseId = StudentAssessment::with(['evaluator:id,name', 'certificate:id,student_assessment_id,status'])
             ->whereIn('student_course_id', $studentCourseIds)
             ->orderBy('created_at')
@@ -220,8 +226,11 @@ class StudentPracticalCardController extends Controller
         // Certificate Management.
         $scanAttendance = app(ScanAttendanceController::class);
 
-        return $students->map(function ($student) use ($relevantCourseByStudent, $assessmentsByStudentCourseId, $scanAttendance) {
+        return $students->map(function ($student) use ($relevantCourseByStudent, $assessmentsByStudentCourseId, $scanAttendance, $categoryNames) {
             $relevantCourse = $relevantCourseByStudent->get($student->id);
+            $student->enrolment_category = $relevantCourse && $relevantCourse->student_category_id
+                ? $categoryNames->get($relevantCourse->student_category_id)
+                : null;
             $student->subject_progress = $relevantCourse
                 ? $scanAttendance->subjectCompletion(
                     (int) $student->id,
@@ -548,6 +557,11 @@ class StudentPracticalCardController extends Controller
             'selectedCourseId' => $selectedCourseId,
             'selectedCourse' => $selectedCourse,
             'selectedIntakeName' => optional(\App\Models\Intake::find($selectedEnrolment->intake_id))->name,
+            // Category of THIS enrolment (Student Intake & Courses row), not the
+            // student's current category or an invoice's.
+            'selectedCategoryName' => $selectedEnrolment->student_category_id
+                ? \App\Models\StudentCategory::whereKey($selectedEnrolment->student_category_id)->value('category_name')
+                : null,
             'practicalSubjects' => $practical['rows'],
             'practicalTotalDemonstratorTime' => $practical['totalDemonstratorTime'],
             'practicalTotalPracticalTime' => $practical['totalPracticalTime'],

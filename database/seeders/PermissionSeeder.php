@@ -71,6 +71,7 @@ class PermissionSeeder extends Seeder
             'student.add-course.destroy',
             'student.add-intake-with-courses.index',
             'student.add-intake-with-courses.store',
+            'student.add-intake-with-courses.export',
             'student.add-intake.edit',
             'student.add-intake.update',
             'student.add-intake.destroy',

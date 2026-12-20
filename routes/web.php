@@ -279,6 +279,7 @@ Route::middleware(['auth', 'permission'])->group(function () {
             Route::POST('change-course/{id}', [StudentController::class, 'changeCourse'])->name('student.add-intake-with-courses.change-course');
             Route::get('/', [StudentController::class, 'studentAddIntakeWithCourses'])->name('student.add-intake-with-courses.index');
             Route::get('datatable', [StudentController::class, 'studentAddIntakeWithCoursesData'])->name('student.add-intake-with-courses.data')->withoutMiddleware(['permission']);
+            Route::get('export', [StudentController::class, 'exportAddIntakeList'])->name('student.add-intake-with-courses.export');
             Route::post('{id}/update-category', [StudentController::class, 'updateStudentCategory'])->name('student.add-intake.update-category');
             Route::post('store', [StudentController::class, 'storeStudentIntakeWithCourses'])->name('student.add-intake-with-courses.store');
             Route::get('{id}/edit', [StudentController::class, 'editStudentIntake'])->name('student.add-intake.edit')->withoutMiddleware(['permission']);

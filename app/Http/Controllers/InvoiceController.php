@@ -150,12 +150,12 @@ class InvoiceController extends Controller
                 return $row->nic_number ?? '-';
             })
             ->addColumn('updated_date', fn($row) =>
-            \Carbon\Carbon::parse($row->updated_at)->format('m/d/Y'))
+            \Carbon\Carbon::parse($row->updated_at)->format('Y-m-d')) // yyyy-mm-dd: same in every export, no day/month swap
             ->addColumn('payment_date', fn($row) =>
-            \Carbon\Carbon::parse($row->create_date)->format('m/d/Y'))
+            \Carbon\Carbon::parse($row->create_date)->format('Y-m-d')) // yyyy-mm-dd: same in every export, no day/month swap
 
             ->addColumn('due_date', fn($row) =>
-            \Carbon\Carbon::parse($row->due_date)->format('m/d/Y'))
+            \Carbon\Carbon::parse($row->due_date)->format('Y-m-d')) // yyyy-mm-dd: same in every export, no day/month swap
 
             ->addColumn('inv_payment_number', fn($row) =>
             $row->payment_invoice_number ?? '-')
@@ -189,10 +189,10 @@ class InvoiceController extends Controller
                 return '<span class="badge badge-danger">Not Opened</span>';
             })
             ->addColumn('created_at', function ($row) {
-                return \Carbon\Carbon::parse($row->create_date)->format('m/d/Y');
+                return \Carbon\Carbon::parse($row->create_date)->format('Y-m-d'); // yyyy-mm-dd in every export
             })
             ->addColumn('updated_at', function ($row) {
-                return \Carbon\Carbon::parse($row->updated_at)->format('m/d/Y');
+                return \Carbon\Carbon::parse($row->updated_at)->format('Y-m-d'); // yyyy-mm-dd in every export
             })
 
             ->filter(function ($query) {

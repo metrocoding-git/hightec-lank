@@ -1116,7 +1116,7 @@
 
             // ---- Section 3 step 2: pick the practical subject ----
             function showPracticalSubjectPicker(res) {
-                $('#practical_student_name').text(res.student.name);
+                $('#practical_student_name').text(res.student.name + (res.category ? ' — ' + res.category : ''));
 
                 let html = '';
                 (res.subjects || []).forEach((s, i) => {

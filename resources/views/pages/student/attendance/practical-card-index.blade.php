@@ -272,7 +272,14 @@
                 </div>
             </form>
 
+            {{-- Category note — above the list box (inside it, the pinned search box would cover it) --}}
             <div class="row mt-20">
+                <div class="col-lg-12">
+                    @include('components.partials.category-note', ['source' => 'enrolment'])
+                </div>
+            </div>
+
+            <div class="row mt-10">
                 <div class="col-lg-12">
                     <div class="white-box">
                         <div class="row justify-content-between align-items-center">
@@ -297,6 +304,7 @@
                                                 <th>Student Name</th>
                                                 <th>NIC</th>
                                                 <th>Branch</th>
+                                                <th title="Category of the enrolment these counts use (Student Intake &amp; Courses)">Category</th>
                                                 <th>Final Assessment</th>
                                                 <th>Result</th>
                                                 <th>Assessment Date</th>
@@ -317,6 +325,7 @@
                                                     <td>{{ $student->student_name }}</td>
                                                     <td>{{ $student->national_id_number ?? '-' }}</td>
                                                     <td>{{ $student->branch->name ?? '-' }}</td>
+                                                    <td>{{ $student->enrolment_category ?? '-' }}</td>
                                                     <td>
                                                         @if ($student->final_assessment_done)
                                                             <span class="badge badge-success">Done</span>
@@ -373,7 +382,7 @@
                                                 </tr>
                                             @empty
                                                 <tr>
-                                                    <td colspan="15" class="text-center">
+                                                    <td colspan="16" class="text-center">
                                                         @if ($hasFilter ?? false)
                                                             No students found.
                                                         @else
