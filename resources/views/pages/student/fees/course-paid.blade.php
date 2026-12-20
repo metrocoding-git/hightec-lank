@@ -1242,7 +1242,9 @@
                     amountRow.removeClass('d-none');
                     dateRow.removeClass('d-none');
                     uploadRow.removeClass('d-none');
-                    $('#status').val('full').niceSelect('update');
+                    // (Used to force "full" here, so a part-payment by bank
+                    // transfer was saved as fully paid. The server now works
+                    // the status out from the amounts.)
                 } else if (method === 'Invoice') {
                     bankSection.removeClass('d-none');
                     amountRow.addClass('d-none');
