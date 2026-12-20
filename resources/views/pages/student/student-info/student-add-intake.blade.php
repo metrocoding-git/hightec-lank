@@ -156,6 +156,7 @@
     @php
         $canAddStudentIntake = Auth::user()->hasPermission('student.add-intake-with-courses.store');
         $canSearchStudentIntake = Auth::user()->hasPermission('student.add-intake.search');
+        $canExportStudentIntake = Auth::user()->hasPermission('student.add-intake-with-courses.export');
     @endphp
 
     <section class="sms-breadcrumb mb-20 up_breadcrumb">
@@ -289,14 +290,42 @@
                                         </button>
                                     </div>
                                 @endif
+
+                                {{-- "Export all": the table's own Excel/CSV icons only export
+                                     the rows loaded on screen. These download every row from
+                                     the server — or only the filtered / searched rows when
+                                     filters or a search are applied. --}}
+                                @if ($canExportStudentIntake)
+                                    <div class="col-12 col-md-6 mt-10">
+                                        <button type="button" class="primary-btn small tr-bg col-12 p-2"
+                                            onclick="exportAllIntake('xlsx')"
+                                            title="All rows, or only the filtered rows when filters / search are set">
+                                            <span class="ti-download pr-2"></span> Export All (Excel)
+                                        </button>
+                                    </div>
+                                    <div class="col-12 col-md-6 mt-10">
+                                        <button type="button" class="primary-btn small tr-bg col-12 p-2"
+                                            onclick="exportAllIntake('csv')"
+                                            title="All rows, or only the filtered rows when filters / search are set">
+                                            <span class="ti-download pr-2"></span> Export All (CSV)
+                                        </button>
+                                    </div>
+                                @endif
                             </div>
                         </form>
                     </div>
                 </div>
             </div>
 
-            <!-- Student Intake List -->
+            {{-- Category in this list = the enrolment's category --}}
             <div class="row mt-20">
+                <div class="col-lg-12">
+                    @include('components.partials.category-note', ['source' => 'enrolment'])
+                </div>
+            </div>
+
+            <!-- Student Intake List -->
+            <div class="row mt-10">
                 <div class="col-lg-12">
                     <div class="white-box">
                         <div class="row">
@@ -760,6 +789,20 @@
 
 
         });
+
+        // Same filters + search the table last loaded with.
+        function exportAllIntake(format) {
+            var p = table.ajax.params() || {};
+            var q = {
+                format: format,
+                branch_id: p.branch_id || '',
+                intake_id: p.intake_id || '',
+                course_id: p.course_id || '',
+                status: p.status || '',
+                search_text: (p.search && p.search.value) || ''
+            };
+            window.location.href = "{{ route('student.add-intake-with-courses.export') }}?" + $.param(q);
+        }
 
         function getFileName() {
             let now = new Date();

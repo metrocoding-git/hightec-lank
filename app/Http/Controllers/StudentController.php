@@ -768,10 +768,20 @@ class StudentController extends Controller
     }
 
 
-    public function studentAddIntakeWithCoursesData(Request $request)
+    /**
+     * The Add Intake & Course list query with the page's filters and search
+     * applied. Shared by the table and by "Export all", so an export always
+     * matches what the table shows.
+     *
+     * The search is grouped in one where(...) — before, its orWhereHas parts
+     * sat beside the filters, so a search could bring in rows from other
+     * branches / intakes / courses.
+     */
+    private function addIntakeListQuery(Request $request)
     {
         $query = StudentCourse::with([
             'student',
+            'student.verifications',
             'intake',
             'course',
             'branch',
@@ -781,7 +791,6 @@ class StudentController extends Controller
             'user',
             'updatedBy'
         ]);
-
 
         // Filters
         if ($request->branch_id) {
@@ -799,24 +808,51 @@ class StudentController extends Controller
         if ($request->status) {
             $query->where('status', $request->status);
         }
-        if ($search = $request->input('search.value')) {
-            $query->whereHas('student', function ($q) use ($search) {
-                $q->where('student_name', 'like', "%{$search}%")
-                    ->orWhere('admission_number', 'like', "%{$search}%")
-                    ->orWhere('national_id_number', 'like', "%{$search}%")
-                    ->orWhere('phone_number', 'like', "%{$search}%")
-                    ->orWhere('phone_number_2', 'like', "%{$search}%");
-            })
-                ->orWhereHas('course', function ($q) use ($search) {
-                    $q->where('name', 'like', "%{$search}%");
+
+        if ($search = $request->input('search.value', $request->input('search_text'))) {
+            $query->where(function ($w) use ($search) {
+                $w->whereHas('student', function ($q) use ($search) {
+                    $q->where('student_name', 'like', "%{$search}%")
+                        ->orWhere('admission_number', 'like', "%{$search}%")
+                        ->orWhere('national_id_number', 'like', "%{$search}%")
+                        ->orWhere('phone_number', 'like', "%{$search}%")
+                        ->orWhere('phone_number_2', 'like', "%{$search}%");
                 })
-                ->orWhereHas('intake', function ($q) use ($search) {
-                    $q->where('name', 'like', "%{$search}%");
-                })
-                ->orWhereHas('branch', function ($q) use ($search) {
-                    $q->where('name', 'like', "%{$search}%");
-                });
+                    ->orWhereHas('course', function ($q) use ($search) {
+                        $q->where('name', 'like', "%{$search}%");
+                    })
+                    ->orWhereHas('intake', function ($q) use ($search) {
+                        $q->where('name', 'like', "%{$search}%");
+                    })
+                    ->orWhereHas('branch', function ($q) use ($search) {
+                        $q->where('name', 'like', "%{$search}%");
+                    });
+            });
         }
+
+        return $query;
+    }
+
+    /**
+     * "Export all" for Add Intake & Course: every row (or only the filtered /
+     * searched rows when filters are set), not just the page loaded in the
+     * table. ?format=csv for CSV, otherwise Excel.
+     */
+    public function exportAddIntakeList(Request $request)
+    {
+        $csv = $request->input('format') === 'csv';
+        $name = 'Student_Add_Intake_' . now()->format('Y-m-d_H-i-s') . ($csv ? '.csv' : '.xlsx');
+
+        return Excel::download(
+            new \App\Exports\StudentIntakeExport($this->addIntakeListQuery($request)->orderByDesc('id')),
+            $name,
+            $csv ? \Maatwebsite\Excel\Excel::CSV : \Maatwebsite\Excel\Excel::XLSX
+        );
+    }
+
+    public function studentAddIntakeWithCoursesData(Request $request)
+    {
+        $query = $this->addIntakeListQuery($request);
 
 
         return datatables()->of($query)
@@ -1020,6 +1056,11 @@ class StudentController extends Controller
                 'actions'
             ])
 
+            // The search box is already applied in addIntakeListQuery()
+            // (name, admission no, NIC, phones, course, intake, branch). The
+            // table's own search on top of it also required the row ID to
+            // contain the text, so most matches were hidden.
+            ->filter(function () {}, false)
             ->make(true);
     }
 

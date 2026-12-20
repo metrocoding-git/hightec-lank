@@ -174,23 +174,37 @@ class StudentAssessmentController extends Controller
     }
 
     /**
-     * Batched "Student Category (from the course-related invoice)" lookup
-     * for the whole $recent list in ONE query, keyed by "studentId-courseId"
-     * so the view can do `$categoriesByPair[$a->student_id.'-'.$courseId]`.
-     * Mirrors the exact join/COALESCE InvoiceController::invoiceDatatable()
-     * already uses against fee_invoices/paid_courses/student_categories.
+     * Batched "Student Category" lookup for the whole $assessments list.
+     *
+     * "final assessment eke ... student category eka ganna one eta adala
+     * intake eke student category eka" (same as Certificate Management) — the category now comes
+     * from the enrolment itself (Student Intake & Courses row the
+     * assessment belongs to: student_courses.student_category_id). Only
+     * when that row has no category is the course invoice's category (the
+     * previous source) used, then the student's own category.
+     *
+     * Keyed "student_id-course_id" (template course) like before, so the
+     * view and Excel export are unchanged; each value has ->category_name.
      */
     private function resolveCourseCategoriesForRecent($recent)
     {
-        $pairs = $recent
-            ->map(fn($a) => ['student_id' => $a->student_id, 'course_id' => optional($a->template->course)->id])
-            ->filter(fn($p) => $p['course_id']);
-
-        if ($pairs->isEmpty()) {
+        $recent = collect($recent);
+        if ($recent->isEmpty()) {
             return collect();
         }
 
-        $rows = DB::table('fee_invoices')
+        // 1) From the enrolment (Add Intake).
+        $enrolmentCategory = DB::table('student_courses')
+            ->join('student_categories', 'student_categories.id', '=', 'student_courses.student_category_id')
+            ->whereIn('student_courses.id', $recent->pluck('student_course_id')->filter()->unique())
+            ->pluck('student_categories.category_name', 'student_courses.id');
+
+        // 2) Fallback: the course invoice's category (previous behaviour).
+        $pairs = $recent
+            ->map(fn($a) => ['student_id' => $a->student_id, 'course_id' => optional(optional($a->template)->course)->id])
+            ->filter(fn($p) => $p['course_id']);
+
+        $invoiceCategory = $pairs->isEmpty() ? collect() : DB::table('fee_invoices')
             ->join('paid_courses', 'paid_courses.invoice_id', '=', 'fee_invoices.id')
             ->leftJoin('students', 'students.id', '=', 'fee_invoices.student_id')
             ->leftJoin('student_categories', function ($join) {
@@ -204,9 +218,21 @@ class StudentAssessmentController extends Controller
             ->whereIn('paid_courses.course_id', $pairs->pluck('course_id')->unique())
             ->where('fee_invoices.payment_status', '!=', 'returned')
             ->select('fee_invoices.student_id', 'paid_courses.course_id', 'student_categories.category_name')
-            ->get();
+            ->get()
+            ->keyBy(fn($r) => $r->student_id . '-' . $r->course_id);
 
-        return $rows->keyBy(fn($r) => $r->student_id . '-' . $r->course_id);
+        $out = collect();
+        foreach ($recent as $a) {
+            $key = $a->student_id . '-' . optional(optional($a->template)->course)->id;
+            $name = $enrolmentCategory->get($a->student_course_id)
+                ?? optional($invoiceCategory->get($key))->category_name;
+
+            if ($name !== null && !$out->has($key)) {
+                $out->put($key, (object) ['category_name' => $name]);
+            }
+        }
+
+        return $out;
     }
 
     /** AJAX: resolve a student by Reg No, plus the courses they've STARTED (final assessment applies once a course is underway). */

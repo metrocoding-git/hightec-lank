@@ -13,6 +13,9 @@ class FeeInvoices extends Model
         'student_id',
         'total_amount',
         'paid_amount',
+        // Was missing, so every invoice created with ::create([... 'due_amount' => x])
+        // was saved with due 0 (column default) even when money was still owed.
+        'due_amount',
         'create_user_id',
         'create_date',
         'due_date',
