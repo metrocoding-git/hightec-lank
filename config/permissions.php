@@ -213,6 +213,7 @@ return [
                     'window' => ['key' => 'student.add-intake-with-courses.index', 'label' => 'View'],
                     'buttons' => [
                         ['key' => 'student.add-intake-with-courses.store', 'label' => 'Add'],
+                        ['key' => 'student.add-intake-with-courses.export', 'label' => 'Export All (Excel / CSV)'],
                         ['key' => 'student.add-intake.update-category', 'label' => 'Edit Category'],
                         ['key' => 'student.add-intake.update', 'label' => 'Edit', 'flag' => 'Was missing — a real, non-excluded PUT route separate from Edit Category. Confirm what this button actually does on the page vs. update-category.'],
                         ['key' => 'student.add-intake.destroy', 'label' => 'Delete'],

@@ -187,7 +187,7 @@
 
         .meta-grid {
             display: grid;
-            grid-template-columns: repeat(4, minmax(140px, 1fr));
+            grid-template-columns: repeat(5, minmax(110px, 1fr));
             gap: 8px 22px;
         }
 
@@ -496,6 +496,10 @@
                             <div class="label">Course</div>
                             <div class="value">{{ $selectedCourse->name ?? '-' }}</div>
                         </div>
+                        <div class="item" title="Category of this enrolment (Student Intake &amp; Courses)">
+                            <div class="label">Category</div>
+                            <div class="value">{{ $selectedCategoryName ?? '-' }}</div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -749,6 +753,10 @@
                         <div class="item">
                             <div class="label">Course</div>
                             <div class="value">{{ $selectedCourse->name ?? '-' }}</div>
+                        </div>
+                        <div class="item" title="Category of this enrolment (Student Intake &amp; Courses)">
+                            <div class="label">Category</div>
+                            <div class="value">{{ $selectedCategoryName ?? '-' }}</div>
                         </div>
                     </div>
                 </div>

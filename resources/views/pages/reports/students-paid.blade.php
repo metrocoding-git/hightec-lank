@@ -270,6 +270,7 @@
 
                         <div class="row">
                             <div class="col-lg-12">
+                                @include('components.partials.category-note', ['source' => 'invoice'])
                                 <div class="rp-table-wrapper">
                                     <x-table>
                                         <table id="table_id" class="table" cellspacing="0" width="100%">
@@ -277,7 +278,7 @@
                                                 <tr>
                                                     <th>ID</th>
                                                     <th>Stu No</th>
-                                                    <th>Stu Category</th>
+                                                    <th title="Category saved on the invoice (see the note above)">Stu Category</th>
                                                     <th>Paid Branch</th>
                                                     <th>Invoice Number</th>
                                                     <th>Receipt Number</th>

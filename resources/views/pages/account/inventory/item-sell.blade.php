@@ -518,7 +518,7 @@
 
                                     <div class="primary_input md_mb_20">
                                         <label class="primary_input_label" for="">@lang('inventory.total_paid')</label>
-                                        <input class="primary_input_field" type="number" step="0.1" value="0"
+                                        <input class="primary_input_field" type="number" step="any" min="0" value="0"
                                             name="totalPaid" id="totalPaid" onkeyup="paidAmount();">
                                         <input type="hidden" id="totalPaidValue" name="totalPaidValue">
 

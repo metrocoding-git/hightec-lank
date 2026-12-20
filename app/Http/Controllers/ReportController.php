@@ -189,7 +189,7 @@ class ReportController extends Controller
                     $batch->createdBy?->name ?? '-',
                     $batch->student->admission_number ?? '-',
                     $batch->student->studentCategory?->category_name ?? '-',
-                    $batch->sell_date ? \Carbon\Carbon::parse($batch->sell_date)->format('m/d/Y') : '-',
+                    $batch->sell_date ? \Carbon\Carbon::parse($batch->sell_date)->format('Y-m-d') : '-',
                     number_format((float) $value->unit_price, 2, '.', ''),
                     $value->quantity,
                     number_format((float) $value->sub_total, 2, '.', ''),
@@ -197,7 +197,7 @@ class ReportController extends Controller
                     $batch->total_quantity ?? '-',
                     $batch->payment_method ?? '-',
                     $batch->bank_payment_amount ? number_format((float) $batch->bank_payment_amount, 2, '.', '') : '-',
-                    $batch->bank_payment_date ? \Carbon\Carbon::parse($batch->bank_payment_date)->format('m/d/Y') : '-',
+                    $batch->bank_payment_date ? \Carbon\Carbon::parse($batch->bank_payment_date)->format('Y-m-d') : '-',
                     $batch->invoice_number ?: '-',
                     $batch->description ?? '-',
                     $this->sellStatusLabel($batch->status ?? null),
@@ -403,7 +403,7 @@ class ReportController extends Controller
                     $batch->student->student_name ?? '-',
                     $batch->student->admission_number ?? '-',
                     $batch->student->studentCategory->category_name ?? '',
-                    $batch->issue_date ? date('m/d/Y', strtotime($batch->issue_date)) : '',
+                    $batch->issue_date ? date('Y-m-d', strtotime($batch->issue_date)) : '',
                     $batchData->quantity,
                     $batch->intake->name ?? '-',
                     $batch->course->name ?? '-',
@@ -488,9 +488,7 @@ class ReportController extends Controller
             ->through(function ($row) {
                 return (object) [
                     'admission_number' => $row->invoice?->student?->admission_number ?? 'N/A',
-                    'stu_category' => $row->invoice?->studentCategory?->category_name
-                        ?? $row->invoice?->student?->studentCategory?->category_name
-                        ?? 'N/A',
+                    'stu_category' => $this->invoiceCategoryLabel($row->invoice),
                     'branch_name' => $row->branch?->name ?? 'N/A',
                     'invoice_number' => $row->invoice?->main_invoice_number ?? 'N/A',
                     'receipt_number' => $row->receipt_number ?? 'N/A',
@@ -660,9 +658,7 @@ class ReportController extends Controller
                 fputcsv($handle, [
                     $rowNo,
                     $row->invoice?->student?->admission_number ?? 'N/A',
-                    $row->invoice?->studentCategory?->category_name
-                        ?? $row->invoice?->student?->studentCategory?->category_name
-                        ?? 'N/A',
+                    $this->invoiceCategoryLabel($row->invoice),
                     $row->branch?->name ?? 'N/A',
                     $row->invoice?->main_invoice_number ?? 'N/A',
                     $row->receipt_number ?? 'N/A',
@@ -670,11 +666,11 @@ class ReportController extends Controller
                     ucfirst($this->paymentEntryType($row)),
                     number_format((float) $row->amount, 2, '.', ''),
                     $row->payment_method,
-                    $row->created_at ? \Carbon\Carbon::parse($row->created_at)->format('m/d/Y') : 'N/A',
+                    $row->created_at ? \Carbon\Carbon::parse($row->created_at)->format('Y-m-d') : 'N/A',
                     $row->payment_invoice_number ?? '-',
                     $row->bank_payment_amount ?? '-',
                     $row->bank_payment_date
-                        ? \Carbon\Carbon::parse($row->bank_payment_date)->format('m/d/Y')
+                        ? \Carbon\Carbon::parse($row->bank_payment_date)->format('Y-m-d')
                         : '-',
                     $row->notes ?? '-',
                     $row->createUser?->name ?? ($row->createUser?->name ?? 'N/A'),
@@ -2303,9 +2299,29 @@ class ReportController extends Controller
     // describes what is really in the file.
     // =====================================================================
 
+    /**
+     * Category saved on the invoice; when the invoice saved none, the
+     * student's current category marked "(current)" — same as the Fee
+     * Invoice List.
+     */
+    private function invoiceCategoryLabel($invoice): string
+    {
+        if ($name = $invoice?->studentCategory?->category_name) {
+            return $name;
+        }
+        if ($name = $invoice?->student?->studentCategory?->category_name) {
+            return $name . ' (current)';
+        }
+
+        return 'N/A';
+    }
+
     private function writeExportHeader($handle, array $meta): void
     {
         fputcsv($handle, ['Report', $meta['report']]);
+        if (!empty($meta['note'])) {
+            fputcsv($handle, ['Category note', $meta['note']]);
+        }
         fputcsv($handle, ['Generated At', now()->format('Y-m-d h:i A')]);
         fputcsv($handle, ['Generated By', $meta['user']]);
 
@@ -2404,7 +2420,7 @@ class ReportController extends Controller
                 ? ($paymentTypeLabels[$request->payment_type] ?? ucfirst($request->payment_type))
                 : null,
             'Search'         => $request->search_text,
-        ]);
+        ]) + ['note' => \App\Support\CategoryNote::text('invoice')];
     }
 
     private function coursePaidExportMeta(Request $request): array

@@ -389,7 +389,16 @@
                 </form>
             </div>
 
-            <div class="row mt-20 full_wide_table">
+            {{-- Category note: in its own row ABOVE the list box. Inside the list
+                 box it sat under the search box / export buttons (the theme pins
+                 them to the top of that box) and hid the search box. --}}
+            <div class="row mt-20">
+                <div class="col-lg-12">
+                    @include('components.partials.category-note', ['source' => 'invoice'])
+                </div>
+            </div>
+
+            <div class="row mt-10 full_wide_table">
                 <div class="col-lg-12">
                     <div class="white-box">
                         <div class="row">
@@ -400,15 +409,7 @@
                             </div>
                         </div>
 
-                        {{-- "note ekak danna invoice list eke, eke export walay — meke thiyena
-                             category eka student ge e wele thiyena category eka, future category
-                             eka neme" --}}
-                        <div class="alert alert-info py-2 px-3 mb-15" style="font-size: 13px;">
-                            <strong>Note:</strong> "Stu Category" is the student's category <strong>when the
-                            invoice was created</strong> — not a category the student was moved to later.
-                            Invoices that didn't save a category show the student's current category,
-                            marked "(current)".
-                        </div>
+
 
                         <div class="row">
                             <div class="col-lg-12">
@@ -1214,7 +1215,7 @@
 
         // Shown at the top of the PDF / Excel / Print exports (CSV can't
         // carry a note — its column header says "(at invoice time)").
-        var INVOICE_CATEGORY_NOTE = "Note: \"Stu Category\" is the student's category when the invoice was created — not a category the student was moved to later. Invoices that didn't save a category show the student's current category, marked (current).";
+        var INVOICE_CATEGORY_NOTE = "Category note: " + @json(\App\Support\CategoryNote::text('invoice'));
 
         var table = $('#table_id').DataTable({
             scrollX: true,
@@ -1237,6 +1238,10 @@
                 },
                 {
                     extend: 'csv',
+                    // CSV has no "messageTop": put the category note as its first line.
+                    customize: function(csv) {
+                        return '"' + INVOICE_CATEGORY_NOTE.replace(/"/g, '""') + '"\n' + csv;
+                    },
                     title: getFileName(),
                     text: '<i class="fa fa-file-text-o"></i>',
                     exportOptions: {

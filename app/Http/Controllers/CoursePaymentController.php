@@ -149,6 +149,12 @@ class CoursePaymentController extends Controller
 
                 $student = Student::find($request->student_id);
 
+                // Status from the amounts, not from the form: the form forced
+                // "full" whenever Bank Transfer was chosen, so part-payments by
+                // bank transfer were saved as fully paid.
+                $newStatus = $paidAmount <= 0 ? 'not' : ($paidAmount >= $coursePrice ? 'full' : 'partial');
+                $dueAmount = max(0, $coursePrice - $paidAmount);
+
                 // Create a FeeInvoices record
                 $fee_invoice = FeeInvoices::create([
                     'branch_id' => $request->branch_id,
@@ -157,7 +163,7 @@ class CoursePaymentController extends Controller
                     'student_category_id' => $student->student_category_id,
                     'create_date' => Carbon::createFromFormat('m/d/Y', $request->create_date)->format('Y-m-d'),
                     'due_date' => Carbon::createFromFormat('m/d/Y', $request->due_date)->format('Y-m-d'),
-                    'payment_status' => $request->payment_status,
+                    'payment_status' => $newStatus,
                     'payment_method' => $paymentMethod,
                     'total_amount' => $coursePrice,
                     'paid_amount' => $paidAmount,
@@ -175,7 +181,7 @@ class CoursePaymentController extends Controller
                     'course_price' => $coursePrice,
                     'paid_amount' => $paidAmount,
                     'due_amount' => $dueAmount,
-                    'payment_status' => $request->payment_status,
+                    'payment_status' => $newStatus,
                     'payment_method' => $paymentMethod,
                     'payment_type' => $paymentType,
                     'bank_paid_amount' => ($paymentMethod === 'Card' || $paymentMethod === 'Bank Transfer') && $request->bank_paid_amount !== null ? $request->bank_paid_amount : null,
@@ -203,7 +209,7 @@ class CoursePaymentController extends Controller
                         'total_food_amount' => $coursePrice,
                         'paid_amount'       => $paidAmount,
                         'due_amount'        => $dueAmount,
-                        'payment_status'    => $request->payment_status,
+                        'payment_status'    => $newStatus,
                         'payment_method'    => $paymentMethod,
                         'lunchbox_number'   => $lunchboxNumber,
                     ]);

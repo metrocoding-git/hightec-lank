@@ -397,6 +397,7 @@ class ScanAttendanceController extends Controller
         $branchIds = [];
         $hadAssignedPractical = false;
         $hadCertificateLockedCourse = false;
+        $enrolmentCategoryIds = [];
 
         foreach ($enrolments as $enrolment) {
             $subjectIds = AssignSubjects::where('intake_id', $enrolment->intake_id)
@@ -428,6 +429,13 @@ class ScanAttendanceController extends Controller
             if (!$this->openCourseSession($student, $enrolment->course_id)) {
                 continue;
             }
+
+            // Category of this enrolment (Student Intake & Courses) — shown
+            // next to the student's name in the subject picker.
+            if ($enrolment->student_category_id) {
+                $enrolmentCategoryIds[] = (int) $enrolment->student_category_id;
+            }
+
             foreach ($practicalSubjects as $s) {
                 $doneCount = SubjectAttendanceSession::where('student_id', $student->id)
                     ->where('course_id', $enrolment->course_id)
@@ -510,6 +518,8 @@ class ScanAttendanceController extends Controller
         return response()->json([
             'status' => 'select_subject',
             'student' => $this->studentPayload($student),
+            'category' => \App\Models\StudentCategory::whereIn('id', array_unique($enrolmentCategoryIds))
+                ->pluck('category_name')->implode(', ') ?: null,
             'subjects' => $subjects->map(fn($data, $id) => [
                 'id' => $id,
                 'name' => $data['name'],

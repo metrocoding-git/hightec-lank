@@ -115,7 +115,12 @@
                 </tr>
                 <tr>
                     <td colspan="2">
-                        <strong>Student:</strong> {{ $itemSellBatch->student->student_name ?? 'N/A' }}<br>
+                        @if ($itemSellBatch->student)
+                            <strong>Student:</strong> {{ $itemSellBatch->student->student_name }}<br>
+                        @else
+                            {{-- "Sell to: Other" — no student, show the customer's name --}}
+                            <strong>Customer:</strong> {{ $itemSellBatch->others_name ?: 'N/A' }}<br>
+                        @endif
                     </td>
                 </tr>
 
